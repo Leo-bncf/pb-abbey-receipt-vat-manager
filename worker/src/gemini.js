@@ -249,8 +249,8 @@ const STATEMENT_SCHEMA = {
     account_number: { type: 'STRING', nullable: true, description: 'account number as printed (may be partly masked)' },
     sort_code: { type: 'STRING', nullable: true },
     currency: { type: 'STRING', nullable: true },
-    opening_balance: { type: 'NUMBER', nullable: true, description: 'balance brought forward printed at the top of THIS page, if any' },
-    closing_balance: { type: 'NUMBER', nullable: true, description: 'balance carried forward / closing balance printed on THIS page, if any' },
+    opening_balance: { type: 'NUMBER', nullable: true, description: 'opening balance of the statement (first balance brought forward / Opening Balance)' },
+    closing_balance: { type: 'NUMBER', nullable: true, description: 'closing balance of the statement (Closing Balance / last balance carried forward)' },
     transactions: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
       date: { type: 'STRING', nullable: true, description: 'YYYY-MM-DD' },
       description: { type: 'STRING' },
@@ -261,13 +261,13 @@ const STATEMENT_SCHEMA = {
   },
   required: ['transactions'],
 };
-const statementPrompt = `This is ONE page of a UK business bank statement.
+const statementPrompt = `This is a UK business bank statement (one or several pages).
 Return every transaction line in the order printed. Rules:
 - date as YYYY-MM-DD. Statements often print the date only on the first line of a day: carry it down to the following lines of that day. Use the statement period to get the year.
 - description = the full payee / reference text of the line (join the wrapped lines of one transaction).
 - paid_in = money received (credits), paid_out = money paid (debits); exactly one of them per line, positive numbers.
 - balance = the running balance printed on that line, if any (negative if marked OD / DR / minus).
-- "BALANCE BROUGHT FORWARD" / "BALANCE CARRIED FORWARD" are not transactions: put them in opening_balance / closing_balance.
+- "BALANCE BROUGHT FORWARD" / "BALANCE CARRIED FORWARD" lines (repeated at each page break) are not transactions: never list them. opening_balance = the statement's opening balance, closing_balance = its closing balance.
 - Never invent a line. Amounts use a dot for decimals; ignore thousands separators.`;
 
 async function readStatementPage(apiKey, page, usage) {
@@ -280,7 +280,7 @@ async function readStatementPage(apiKey, page, usage) {
     const res = await fetch(`${API}/${PRIMARY}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }, body });
     if (res.ok) {
       const j = await res.json(); const m = j?.usageMetadata || {};
-      addUsage(usage, PRIMARY, { input: m.promptTokenCount || 0, output: (m.candidatesTokenCount || 0) + (m.thoughtsTokenCount || 0), pages: 1 });
+      addUsage(usage, PRIMARY, { input: m.promptTokenCount || 0, output: (m.candidatesTokenCount || 0) + (m.thoughtsTokenCount || 0) });
       const txt = (j?.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
       return JSON.parse(txt || '{"transactions":[]}');
     }
@@ -296,14 +296,25 @@ export async function extractStatement({ fileUrl, apiKey, usage }) {
   if (!res.ok) throw new Error(`could not fetch document (${res.status})`);
   const bytes = new Uint8Array(await res.arrayBuffer());
   if (!(bytes[0] === 0x25 && bytes[1] === 0x50)) throw new Error('a bank statement must be a PDF');
-  const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
-  const pages = [];
-  for (let k = 0; k < src.getPageCount(); k++) {
-    const d = await PDFDocument.create(); const [p] = await d.copyPages(src, [k]); d.addPage(p);
-    pages.push({ mime: 'application/pdf', data: b64(await d.save()) });
-  }
+  // Read the statement whole: bank PDFs (HSBC) lose their text when split page by page,
+  // and a monthly statement is only a few pages. Very long ones are read in chunks of 6 pages.
+  let npages = 0; let chunks = [{ mime: 'application/pdf', data: b64(bytes) }];
+  try {
+    const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    npages = src.getPageCount();
+    if (npages > 8) {
+      chunks = [];
+      for (let k = 0; k < npages; k += 6) {
+        const d = await PDFDocument.create();
+        const pg = await d.copyPages(src, Array.from({ length: Math.min(6, npages - k) }, (_, i) => k + i));
+        pg.forEach((p) => d.addPage(p));
+        chunks.push({ mime: 'application/pdf', data: b64(await d.save()) });
+      }
+    }
+  } catch { /* unusual PDF structure: keep it whole */ }
   const errors = [];
-  const out = await mapLimit(pages, 6, (pg, i) => readStatementPage(apiKey, pg, usage).catch((e) => { errors.push(`p${i + 1} ${String(e.message || e).slice(0, 120)}`); return null; }));
+  const out = await mapLimit(chunks, 4, (pg, i) => readStatementPage(apiKey, pg, usage).catch((e) => { errors.push(`part ${i + 1} ${String(e.message || e).slice(0, 120)}`); return null; }));
+  const pages = { length: npages || chunks.length };
   const head = out.find((o) => o && (o.bank || o.account_number)) || {};
   const tx = [];
   out.forEach((o, i) => (o?.transactions || []).forEach((t, k) => {
