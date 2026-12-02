@@ -12,7 +12,7 @@ const OCR = "https://api.mistral.ai/v1/ocr";
 const CHAT_MODEL = "mistral-large-2512";
 const CHAT = "https://api.mistral.ai/v1/chat/completions";
 
-import { extractWithGemini, addUsage } from "./gemini.js";
+import { extractWithGemini, addUsage, extractStatement } from './gemini.js';
 
 // Browser origins allowed to call this Worker (the self-hosted app).
 const ALLOWED_ORIGINS = ["https://pbabbey.com", "https://www.pbabbey.com", "https://pb-abbey-app.leo-bncf.workers.dev"];
@@ -110,6 +110,18 @@ export default {
     const userPrompt = body.prompt || "";
     const period = body.period || ""; // e.g. "August-September 2026" — expected date window
     if (!fileUrl) return json({ error: "file_url is required" }, 400, origin);
+
+    // Bank statement (PDF): list of transactions with an arithmetic check.
+    if (body.kind === "statement") {
+      if (!env.GEMINI_API_KEY) return json({ error: "GEMINI_API_KEY is not set" }, 500, origin);
+      const usage = {};
+      try {
+        const out = await extractStatement({ fileUrl, apiKey: env.GEMINI_API_KEY, usage });
+        return json({ ...out, usage }, 200, origin);
+      } catch (e) {
+        return json({ error: String(e?.message || e).slice(0, 300), usage }, 502, origin);
+      }
+    }
 
     // Default engine: Gemini (page split + bounding boxes + second-reader check).
     // Mistral stays available as a fallback: { engine: "mistral" }.

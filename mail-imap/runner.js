@@ -138,6 +138,7 @@ function postWorker(body) {
 
 async function runJob(job) {
   log('job start', job.id, job.file_name);
+  if (job.source === 'statement') return runStatement(job);
   const res = await postWorker({ file_url: job.file_url, period: job.period || periodFromName(job.file_name), region: job.workspace === 'carnas' ? 'FR' : 'UK' });
   const payload = res.json;
   await logUsage(job, payload.usage); // billed even if the result turns out empty
@@ -194,6 +195,46 @@ async function runJob(job) {
     `${plural(rows.length, 'receipt')} found${oldIds.length ? ` (replacing ${oldIds.length})` : ''}. ${toCheck ? `${toCheck === 1 ? 'One needs' : `${toCheck} need`} a quick check with the photo of the ticket:` : 'All confirmed by both readers — nothing to check.'}`,
     toCheck ? `${book.base}/Review` : `${book.base}/Dashboard`,
   ]);
+}
+
+// Bank statement PDF -> bank_transactions, then the usual rent matching.
+// The account is identified from the statement itself (bank + last 4 digits).
+async function runStatement(job) {
+  const res = await postWorker({ file_url: job.file_url, kind: 'statement' });
+  const p = res.json || {};
+  await logUsage(job, p.usage);
+  if (!res.ok || p.error || !Array.isArray(p.transactions)) throw Object.assign(new Error(p.error || `scanner HTTP ${res.status}`), { transient: res.status >= 500 || res.status === 429 });
+  if (!p.transactions.length) throw new Error('no transactions found in this statement');
+  const st = p.statement || {};
+  const digits = String(st.account_number || '').replace(/\D/g, '');
+  const last4 = digits.slice(-4) || 'xxxx';
+  const bank = String(st.bank || 'Bank').trim();
+  const accountId = `stmt-${bank.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${last4}`;
+  const dated = p.transactions.filter((t) => t.date);
+  const lastDate = dated.map((t) => t.date).sort().pop() || null;
+  const acc = { id: accountId, bank, name: `${st.account_name || bank} ••${last4}`, iban: st.sort_code ? `${st.sort_code} ${digits}` : digits || null, currency: st.currency || 'GBP', active: true };
+  if (st.closing_balance != null) Object.assign(acc, { balance: st.closing_balance, balance_date: lastDate ? `${lastDate}T23:59:59Z` : null });
+  await rest('POST', 'bank_accounts?on_conflict=id', acc, { Prefer: 'resolution=merge-duplicates,return=minimal' });
+  // Same line imported twice (overlapping statements) -> same id -> ignored.
+  const crypto = require('crypto');
+  const seen = new Map();
+  const rows = dated.map((t) => {
+    const base = `${accountId}|${t.date}|${t.amount.toFixed(2)}|${t.description.toUpperCase().replace(/\s+/g, ' ')}|${t.balance ?? ''}`;
+    const n = (seen.get(base) || 0) + 1; seen.set(base, n);
+    return { id: 'st-' + crypto.createHash('sha1').update(`${base}|${n}`).digest('hex').slice(0, 24), account_id: accountId, booking_date: t.date, value_date: t.date,
+      amount: t.amount, currency: acc.currency, counterparty: t.description.slice(0, 200), remittance: t.description, raw: { ...t, source: job.file_name } };
+  });
+  const before = (await rest('GET', `bank_transactions?select=id&account_id=eq.${encodeURIComponent(accountId)}`)).length;
+  for (let i = 0; i < rows.length; i += 200) await rest('POST', 'bank_transactions?on_conflict=id', rows.slice(i, i + 200), { Prefer: 'resolution=ignore-duplicates,return=minimal' });
+  const added = (await rest('GET', `bank_transactions?select=id&account_id=eq.${encodeURIComponent(accountId)}`)).length - before;
+  const matched = await rest('POST', 'rpc/match_bank_transactions', {}).catch((e) => { log('match failed', e.message); return 0; });
+  await rest('POST', 'rpc/refresh_actions', {}).catch(() => {});
+  await rest('POST', 'bank_sync_log', { account_id: accountId, kind: 'statement', ok: true, detail: `${job.file_name}: ${rows.length} lines, ${added} new, ${matched} rent payments matched` }).catch(() => {});
+  const check = st.balanced === true ? 'balance check OK' : st.balanced === false ? 'BALANCE CHECK FAILED — compare with the PDF' : 'no balance to check';
+  const undated = p.transactions.length - dated.length;
+  await rest('PATCH', `scan_jobs?id=eq.${job.id}`, { status: 'done', receipts_count: added, to_check_count: st.balanced === false ? 1 : 0, finished_at: new Date().toISOString(), updated_date: new Date().toISOString(),
+    error: `${acc.name}: ${rows.length} lines (${added} new), ${matched} rent payment(s) matched, ${check}${undated ? `, ${undated} line(s) without a date skipped` : ''}`.slice(0, 500) });
+  log('statement done', job.id, accountId, rows.length, 'lines', added, 'new', matched, 'matched', check);
 }
 
 async function jobLoop() {
