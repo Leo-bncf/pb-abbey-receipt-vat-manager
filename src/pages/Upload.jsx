@@ -13,6 +13,7 @@ import { base44 } from '@/api/base44Client';
 import { useAuth } from '@/lib/AuthContext';
 import UploadZone from '../components/upload/UploadZone';
 import ScanButton from '../components/upload/ScanButton';
+import SkippedDetails from '../components/upload/SkippedDetails';
 import AppShell from '@/components/AppShell';
 import { askText } from '@/components/AskText';
 
@@ -59,6 +60,7 @@ export default function Upload() {
   const history = useMemo(() => {
     const byDoc = {};
     receipts.forEach((r) => {
+      if (!r.file_url) return; // imported without a document (e.g. Leroy Merlin account tickets): nothing to rescan
       const name = baseDocName(r.file_name);
       if (!name) return;
       const d = (byDoc[name] ||= { name, count: 0, toCheck: 0, date: r.created_date, file_url: r.file_url, file_type: r.file_type, folder_id: r.folder_id });
@@ -138,7 +140,7 @@ export default function Upload() {
 
         <section className={flat ? '' : 'mt-7'}>
           <label className="text-[11px] uppercase tracking-[0.1em] text-neutral-400 mb-2 block">{flat ? 'Receipts' : '2 · Receipts'}</label>
-          {flat || folderId ? <><UploadZone onFilesSelected={queue} isProcessing={busy} /><ScanButton onScanned={queue} disabled={busy} label={flat ? 'Scan into Carnas' : 'Scan into this folder'} /></> : (
+          {flat || folderId ? <><UploadZone onFilesSelected={queue} isProcessing={busy} /><ScanButton onScanned={queue} disabled={busy} folderId={flat ? null : folderId} createdBy={user?.email} label={flat ? 'Scan into Carnas' : 'Scan into this folder'} /></> : (
             <div className="border border-dashed border-neutral-300 px-5 py-7 text-center">
               <Folder className="w-5 h-5 text-neutral-300 mx-auto mb-2" /><p className="text-[13px] text-neutral-400">Pick a folder first.</p>
             </div>
@@ -175,6 +177,7 @@ export default function Upload() {
                       {j.status === 'done' && <>{plural(j.receipts_count || 0, 'receipt')}{liveToCheck(j) > 0 ? <> · <Link to={wsPath('/Review')} className="text-amber-700 underline">{liveToCheck(j)} to check</Link></> : ''} · </>}
                       {j.source === 'email' ? 'from accounts@ inbox' : j.source === 'rescan' ? 'rescan' : (j.created_by || '')} · {formatDistanceToNow(new Date(j.created_date), { addSuffix: true })}
                       {j.status === 'error' && j.error ? <span className="text-red-600"> · {j.error}</span> : ''}
+                      {j.status === 'done' && /^Skipped:/.test(j.error || '') ? <SkippedDetails jobId={j.id} note={j.error} /> : ''}
                     </p>
                   </li>
                 );

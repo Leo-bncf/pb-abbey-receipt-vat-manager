@@ -31,6 +31,7 @@ import MailCalendar from '@/pages/MailCalendar';
 import MailPeople from '@/pages/MailPeople';
 import Company from '@/pages/Company';
 import CarnasReports from '@/pages/CarnasReports';
+import { isNotary, NOTARY_PATHS } from '@/lib/role';
 
 const { Pages, Layout, mainPage } = pagesConfig;
 const mainPageKey = mainPage ?? Object.keys(Pages)[0];
@@ -41,7 +42,7 @@ const LayoutWrapper = ({ children, currentPageName }) => Layout ?
   : <>{children}</>;
 
 const AuthenticatedApp = () => {
-  const { isLoadingAuth, isAuthenticated, needsPassword } = useAuth();
+  const { isLoadingAuth, isAuthenticated, needsPassword, user } = useAuth();
   const { pathname } = useLocation();
 
   // The desktop-app download page is open to anyone (no sign-in).
@@ -66,6 +67,11 @@ const AuthenticatedApp = () => {
   // Arrived from an invitation / reset email: choose a password first.
   if (needsPassword) {
     return <SetPasswordForm />;
+  }
+
+  // The notary only sees Carnas (payments list, To check, Reports): everything else sends them there.
+  if (isNotary(user) && !NOTARY_PATHS.some((p) => pathname.toLowerCase() === p.toLowerCase())) {
+    return <Navigate to="/carnas/Dashboard" replace />;
   }
 
   // Render the main app

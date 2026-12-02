@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { base44 } from '@/api/base44Client';
 import { useAuth } from '@/lib/AuthContext';
+import { isNotary } from '@/lib/role';
 import AppShell from '@/components/AppShell';
 import ReceiptCrop from '@/components/receipts/ReceiptCrop';
 
@@ -174,10 +175,10 @@ export default function Review() {
             <Button type="submit" className="flex-1 bg-neutral-900 hover:bg-neutral-800 h-10" disabled={validate.isPending || missing.length > 0}>
               <Check className="w-4 h-4 mr-1.5" /> {validate.isPending ? 'Saving…' : 'Validate'} <span className="ml-2 text-[11px] text-neutral-400">Enter</span>
             </Button>
-            <Button type="button" variant="outline" className="h-10 border-neutral-300 text-red-600 hover:text-red-700" disabled={remove.isPending}
+            {!isNotary(user) && <Button type="button" variant="outline" className="h-10 border-neutral-300 text-red-600 hover:text-red-700" disabled={remove.isPending}
               onClick={() => { if (confirm('Delete this line? Use this when it is not a real receipt (duplicate, card slip, item line).')) remove.mutate(); }}>
               <Trash2 className="w-4 h-4 mr-1.5" /> Not a receipt
-            </Button>
+            </Button>}
           </div>
           {missing.length > 0 && <p className="text-[12px] text-amber-800">Fill in the {missing.join(', ')} before validating — read it on the receipt (handwritten dates count).</p>}
           {(validate.isError || remove.isError) && <p className="text-[12px] text-red-600">{String((validate.error || remove.error)?.message)}</p>}

@@ -1,16 +1,74 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  X, FileText, Calendar, Building2, MapPin, Coins, 
-  Percent, CheckCircle, AlertCircle, ExternalLink, Copy, Info
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  X, FileText, Calendar, Building2, MapPin, Coins,
+  Percent, CheckCircle, AlertCircle, ExternalLink, Copy, Info, Pencil, RefreshCw
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { base44 } from '@/api/base44Client';
+import { useAuth } from '@/lib/AuthContext';
 import { Badge } from '@/components/ui/badge';
 import { format } from 'date-fns';
 import ReceiptCrop from './ReceiptCrop';
 
-export default function ReceiptDetailModal({ receipt, isOpen, onClose }) {
+// Fields that can be corrected by hand from the receipt's detail window.
+const EDIT_FIELDS = ['vendor_name', 'receipt_date', 'total_amount', 'currency', 'vat_amount', 'vat_rate', 'country'];
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const vatFromRate = (total, rate) => (rate ? r2(total - total / (1 + rate / 100)) : 0);
+
+export default function ReceiptDetailModal({ receipt: initial, isOpen, onClose }) {
+  const qc = useQueryClient();
+  const { user } = useAuth();
+  const [receipt, setReceipt] = useState(initial);
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [saveErr, setSaveErr] = useState('');
+  useEffect(() => { setReceipt(initial); setEditing(false); setSaveErr(''); }, [initial?.id]);
   if (!isOpen || !receipt) return null;
+
+  const startEdit = () => {
+    setForm(Object.fromEntries(EDIT_FIELDS.map((f) => [f, receipt[f] ?? ''])));
+    setSaveErr(''); setEditing(true);
+  };
+  const set = (k, v) => setForm((s) => ({ ...s, [k]: v }));
+  const save = async () => {
+    setSaving(true); setSaveErr('');
+    try {
+      const clean = {
+        vendor_name: String(form.vendor_name || '').trim(),
+        receipt_date: form.receipt_date || null,
+        total_amount: r2(form.total_amount),
+        currency: String(form.currency || receipt.currency || '').trim().toUpperCase(),
+        vat_amount: r2(form.vat_amount),
+        vat_rate: Number(String(form.vat_rate).replace(',', '.')) || 0,
+        country: String(form.country || '').trim(),
+      };
+      const changed = EDIT_FIELDS.filter((f) => String(receipt[f] ?? '') !== String(clean[f] ?? ''));
+      for (const f of changed) {
+        await base44.entities.ReceiptCorrection.create({
+          receipt_id: receipt.id, field_name: f, original_value: String(receipt[f] ?? ''), corrected_value: String(clean[f] ?? ''),
+          correction_reason: 'edited from receipt details', corrected_by: user?.email || '',
+        });
+      }
+      const vatTouched = changed.includes('vat_amount') || changed.includes('vat_rate');
+      const patch = {
+        ...clean,
+        // VAT typed in by hand is read from the paper: it is no longer a guess.
+        ...(vatTouched ? { vat_explicit: clean.vat_amount > 0 || receipt.vat_explicit, vat_inferred: false, is_tax_free: false } : {}),
+        is_reviewed: true, needs_review: false, status: 'reviewed',
+        reviewed_by: user?.email || '', reviewed_date: new Date().toISOString(),
+      };
+      await base44.entities.Receipt.update(receipt.id, patch);
+      setReceipt({ ...receipt, ...patch });
+      setEditing(false);
+      qc.invalidateQueries({ queryKey: ['receipts'] });
+    } catch (e) {
+      setSaveErr(e.message || 'Could not save');
+    } finally { setSaving(false); }
+  };
 
   // Check if this is from a multi-receipt file
   const isMultiReceipt = receipt.extraction_notes?.includes('receipts from same image') || 
@@ -28,6 +86,7 @@ export default function ReceiptDetailModal({ receipt, isOpen, onClose }) {
     ? `${receipt.file_url}#page=${pageNumber}`
     : receipt.file_url;
 
+  const lbl = 'block text-[11px] uppercase tracking-wide text-neutral-500 mb-1';
   const formatCurrency = (amount, currency) => {
     if (!amount && amount !== 0) return '-';
     const symbols = { GBP: '£', EUR: '€', USD: '$' };
@@ -164,6 +223,34 @@ export default function ReceiptDetailModal({ receipt, isOpen, onClose }) {
                   <p className="text-[12px] text-emerald-700 flex items-center gap-1.5"><CheckCircle className="w-3.5 h-3.5" /> Amount and date confirmed by two independent readers</p>
                 )}
 
+                {editing ? (
+                  <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save(); }}>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="col-span-2"><label className={lbl}>Vendor</label><Input value={form.vendor_name} onChange={(e) => set('vendor_name', e.target.value)} className="h-9" autoFocus /></div>
+                      <div><label className={lbl}>Date</label><Input type="date" value={form.receipt_date || ''} onChange={(e) => set('receipt_date', e.target.value)} className="h-9" /></div>
+                      <div><label className={lbl}>Country</label><Input value={form.country} onChange={(e) => set('country', e.target.value)} className="h-9" /></div>
+                      <div><label className={lbl}>Total amount</label><Input type="number" step="0.01" value={form.total_amount} onChange={(e) => set('total_amount', e.target.value)} className="h-9" /></div>
+                      <div><label className={lbl}>Currency</label><Input value={form.currency} onChange={(e) => set('currency', e.target.value)} className="h-9" placeholder="EUR" /></div>
+                      <div><label className={lbl}>VAT rate (%)</label><Input type="number" step="0.1" value={form.vat_rate} onChange={(e) => set('vat_rate', e.target.value)} className="h-9" /></div>
+                      <div><label className={lbl}>VAT amount</label><Input type="number" step="0.01" value={form.vat_amount} onChange={(e) => set('vat_amount', e.target.value)} className="h-9" /></div>
+                      {Number(form.vat_rate) > 0 && Number(form.total_amount) > 0 && Math.abs(vatFromRate(Number(form.total_amount), Number(form.vat_rate)) - Number(form.vat_amount)) > 0.011 && (
+                        <button type="button" onClick={() => set('vat_amount', vatFromRate(Number(form.total_amount), Number(form.vat_rate)))}
+                          className="col-span-2 text-left text-[12px] text-neutral-600 hover:text-neutral-900 flex items-center gap-1.5">
+                          <RefreshCw className="w-3.5 h-3.5" /> Calculate VAT: {form.vat_rate}% of {form.total_amount} → {vatFromRate(Number(form.total_amount), Number(form.vat_rate)).toFixed(2)}
+                        </button>
+                      )}
+                    </div>
+                    {saveErr && <p className="text-[12px] text-red-700">{saveErr}</p>}
+                    <div className="flex gap-2">
+                      <Button type="submit" disabled={saving} className="flex-1 bg-neutral-900 hover:bg-neutral-800">{saving ? 'Saving…' : 'Save'}</Button>
+                      <Button type="button" variant="outline" disabled={saving} onClick={() => setEditing(false)}>Cancel</Button>
+                    </div>
+                  </form>
+                ) : (
+                <>
+                <Button variant="outline" size="sm" className="w-full gap-2" onClick={startEdit}>
+                  <Pencil className="w-4 h-4" /> Edit (vendor, date, amount, VAT…)
+                </Button>
                 {/* Extracted Fields */}
                 <div className="space-y-3">
                   {fields.map((field) => (
@@ -187,6 +274,8 @@ export default function ReceiptDetailModal({ receipt, isOpen, onClose }) {
                     </div>
                   ))}
                 </div>
+                </>
+                )}
 
                 {/* OCR Text */}
                 {receipt.ocr_text && (

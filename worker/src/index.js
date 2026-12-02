@@ -7,6 +7,9 @@
 // Deploy: see worker/README.md. The frontend POSTs { file_url, prompt } here.
 
 const OCR = "https://api.mistral.ai/v1/ocr";
+// Pinned (not "-latest"): mistral-large-latest became a reasoning model in Nov 2026 whose
+// thinking ate the token budget and cut the JSON off. Pinned = no surprise switches.
+const CHAT_MODEL = "mistral-large-2512";
 const CHAT = "https://api.mistral.ai/v1/chat/completions";
 
 import { extractWithGemini, addUsage } from "./gemini.js";
@@ -177,14 +180,18 @@ export default {
         const runChat = async (content) => {
           const chat = await withRetry(() =>
             mistralJson(CHAT, apiKey, {
-              model: "mistral-large-latest",
+              model: CHAT_MODEL,
               temperature: 0,
+              top_p: 1, // Mistral now rejects greedy sampling (temperature 0) unless top_p is exactly 1
               max_tokens: 8000,
               response_format: { type: "json_object" },
               messages: [{ role: "user", content }],
             }, usage)
           );
-          const parsed = JSON.parse(chat?.choices?.[0]?.message?.content || "{}");
+          // Mistral may return content as plain text or as a list of chunks ({type:"text",text}).
+          const raw = chat?.choices?.[0]?.message?.content;
+          const txt = Array.isArray(raw) ? raw.map((c) => (typeof c === "string" ? c : c?.text || "")).join("") : (typeof raw === "string" ? raw : raw?.text || "");
+          const parsed = JSON.parse(txt.replace(/^```(?:json)?\s*|\s*```$/g, "").trim() || "{}");
           return Array.isArray(parsed.receipts) ? parsed.receipts : [];
         };
         const key = (r) => `${(r.vendor_name || "").toLowerCase().trim()}|${r.total_amount ?? ""}`;

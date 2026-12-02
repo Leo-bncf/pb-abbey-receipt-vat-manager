@@ -26,7 +26,8 @@ async function requireUser(req: Request): Promise<boolean> {
   if (!token || !JWT_SECRET) return false
   try {
     const { payload } = await jose.jwtVerify(token, new TextEncoder().encode(JWT_SECRET))
-    return payload.role === 'authenticated'
+    // The notary account (Carnas only) has no access to the mailboxes.
+    return payload.role === 'authenticated' && (payload as any).app_metadata?.role !== 'notary'
   } catch {
     return false
   }

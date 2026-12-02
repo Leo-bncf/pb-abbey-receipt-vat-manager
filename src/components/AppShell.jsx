@@ -5,18 +5,23 @@ import { Link, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
 import { workspace, wsPath } from '@/lib/workspace';
+import { useAuth } from '@/lib/AuthContext';
+import { isNotary } from '@/lib/role';
+import { LogOut } from 'lucide-react';
 import { Grid2x2, Upload as UploadIcon, FileBarChart, Percent, ClipboardCheck, LayoutGrid, Menu, X } from 'lucide-react';
 
 const NAV = [
   { label: 'Receipts', to: '/Dashboard', icon: Grid2x2 },
   { label: 'To check', to: '/Review', icon: ClipboardCheck, badge: 'review' },
-  { label: 'Upload', to: '/Upload', icon: UploadIcon },
+  { label: 'Upload', to: '/Upload', icon: UploadIcon, staff: true },
   { label: 'Reports', to: '/Reports', icon: FileBarChart },
   { label: 'VAT return', to: '/VATReturn', icon: Percent, only: 'pbabbey' }, // HMRC return: PB Abbey only
 ];
 
 function Rail({ pathname }) {
   const ws = workspace();
+  const { user, logout } = useAuth();
+  const notary = isNotary(user);
   // Live count for the review queue (shares the cache with the Review page).
   const { data: toCheck = [] } = useQuery({
     queryKey: ['receipts', 'review'],
@@ -34,7 +39,7 @@ function Rail({ pathname }) {
       </div>
       {/* Nav items */}
       <div className="flex-1 py-3">
-        {NAV.filter((n) => !n.only || n.only === ws.key).map((n0) => {
+        {NAV.filter((n) => (!n.only || n.only === ws.key) && !(notary && n.staff)).map((n0) => {
           const n = { ...n0, to: wsPath(n0.to) };
           const active = pathname.toLowerCase() === n.to.toLowerCase();
           return (
@@ -56,10 +61,14 @@ function Rail({ pathname }) {
           );
         })}
       </div>
-      {/* Footer link */}
-      <Link to="/" className="px-5 h-12 flex items-center gap-2 text-[12px] text-neutral-400 hover:text-neutral-900 border-t rule transition-colors">
+      {/* Footer link (the notary has no other application: sign out instead) */}
+      {notary ? (
+        <button onClick={() => logout()} className="px-5 h-12 flex items-center gap-2 text-[12px] text-neutral-400 hover:text-neutral-900 border-t rule transition-colors text-left">
+          <LogOut className="w-3.5 h-3.5" /> Sign out
+        </button>
+      ) : <Link to="/" className="px-5 h-12 flex items-center gap-2 text-[12px] text-neutral-400 hover:text-neutral-900 border-t rule transition-colors">
         <LayoutGrid className="w-3.5 h-3.5" /> All applications
-      </Link>
+      </Link>}
     </nav>
   );
 }
@@ -67,6 +76,7 @@ function Rail({ pathname }) {
 export default function AppShell({ children, title, subtitle, actions }) {
   const { pathname } = useLocation();
   const [open, setOpen] = useState(false);
+  const { user } = useAuth();
   return (
     <div className="min-h-screen bg-background text-neutral-900 flex">
       {/* Desktop sidebar */}
@@ -88,7 +98,7 @@ export default function AppShell({ children, title, subtitle, actions }) {
         <div className="md:hidden h-14 border-b rule flex items-center justify-between px-4">
           <button onClick={() => setOpen(true)} className="text-neutral-700"><Menu className="w-5 h-5" /></button>
           <span className="font-semibold text-sm">{workspace().name}</span>
-          <Link to="/" className="text-neutral-400"><LayoutGrid className="w-5 h-5" /></Link>
+          {isNotary(user) ? <span className="w-5" /> : <Link to="/" className="text-neutral-400"><LayoutGrid className="w-5 h-5" /></Link>}
         </div>
 
         <div className="px-6 md:px-10 py-7 w-full">

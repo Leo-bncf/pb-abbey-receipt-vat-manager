@@ -19,6 +19,8 @@ const SIDECAR = process.env.MAIL_SIDECAR || 'http://mail-imap:8799';
 const INGEST_ACCOUNT = process.env.INGEST_ACCOUNT || 'accounts';
 const INGEST_FOLDER = process.env.INGEST_FOLDER || 'Emailed documents';
 const NOTIFY_FALLBACK = process.env.NOTIFY_FALLBACK || 'office@pbabbey.com';
+// No email after a scan (done or failed) unless SCAN_EMAILS=1 — results are on the Upload page (asked 29/11).
+const SCAN_EMAILS = process.env.SCAN_EMAILS === '1';
 const MAIL_EVERY_MS = Number(process.env.MAIL_EVERY_MS || 5 * 60 * 1000);
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/127 Safari/537.36 pbabbey-scan-runner';
 const H = { apikey: KEY, Authorization: `Bearer ${KEY}` };
@@ -49,8 +51,9 @@ function buildRows(job, extracted) {
     const total = Number(r.total_amount) || 0;
     let va = r.vat_amount, vr = r.vat_rate;
     const carnas = job.workspace === 'carnas';
-    if (cur === 'EUR' && !carnas) { va = 0; vr = 0; } // PB Abbey: foreign VAT is not reclaimable on a UK return
-    else if (!r.vat_explicit && !r.is_tax_free && total && r.vat_rate) va = r2(total - total / (1 + r.vat_rate / 100));
+    // Foreign (e.g. French) VAT is kept as printed: the UK VAT return already leaves EUR receipts out,
+    // and the amount is needed for reference / a possible French VAT refund.
+    if (!r.vat_explicit && !r.is_tax_free && total && r.vat_rate) va = r2(total - total / (1 + r.vat_rate / 100));
     const issues = [];
     if ((r.confidence_score || 0) < 70) issues.push('low confidence');
     if (!r.vendor_name) issues.push('missing vendor');
@@ -149,14 +152,44 @@ async function runJob(job) {
     const all = await rest('GET', `receipts?select=id,file_name&workspace=eq.${job.workspace || 'pbabbey'}&file_name=like.${encodeURIComponent(job.replace_doc)}*`);
     oldIds = all.filter((r) => baseName(r.file_name) === job.replace_doc).map((r) => r.id);
   }
-  await rest('POST', 'receipts', rows, { Prefer: 'return=minimal' });
+  // Only real tickets, each once: drop "ghost" rows (no amount AND no date: a contract or
+  // terms page, not a ticket) and tickets already in this book (same vendor, date and
+  // amount), including two copies inside this same scan.
+  const ws = job.workspace || 'pbabbey';
+  const vkey = (v) => String(v || '').normalize('NFD').replace(/[^a-z0-9]/gi, '').toLowerCase().slice(0, 6);
+  const dkey = (r) => (r.receipt_date && Number(r.total_amount) > 0 ? `${r.receipt_date}|${Number(r.total_amount).toFixed(2)}` : null);
+  const ghosts = rows.filter((r) => !r.receipt_date && !(Number(r.total_amount) > 0));
+  let fresh = rows.filter((r) => !ghosts.includes(r));
+  const dates = [...new Set(fresh.map((r) => r.receipt_date).filter(Boolean))];
+  const existing = dates.length ? await rest('GET', `receipts?select=id,vendor_name,receipt_date,total_amount,file_name&workspace=eq.${ws}&receipt_date=in.(${dates.join(',')})`) : [];
+  // key -> what it matches (an existing receipt, or another ticket of this same scan)
+  const seen = new Map(existing.filter((r) => !oldIds.includes(r.id)).map((r) => [`${dkey(r)}|${vkey(r.vendor_name)}`, { id: r.id, label: `${r.vendor_name || ''} · ${r.file_name || ''}` }]));
+  const dupes = [], log2 = [];
+  fresh = fresh.filter((r) => {
+    const k = dkey(r) && `${dkey(r)}|${vkey(r.vendor_name)}`;
+    if (k && seen.has(k)) {
+      const m = seen.get(k); dupes.push(r);
+      log2.push({ page_number: r.page_number ?? null, vendor_name: r.vendor_name, receipt_date: r.receipt_date, total_amount: r.total_amount,
+        reason: m.id ? 'already' : 'twice_in_scan', matched_receipt_id: m.id || null, matched_label: m.label });
+      return false;
+    }
+    if (k) seen.set(k, { id: null, label: `same scan, ${r.file_name}` });
+    return true;
+  });
+  for (const g of ghosts) log2.push({ page_number: g.page_number ?? null, vendor_name: g.vendor_name, receipt_date: null, total_amount: null, reason: 'no_ticket', matched_receipt_id: null, matched_label: null });
+  if (fresh.length) await rest('POST', 'receipts', fresh, { Prefer: 'return=minimal' });
   if (oldIds.length) await rest('DELETE', `receipts?id=in.(${oldIds.join(',')})`, undefined, { Prefer: 'return=minimal' });
+  // Keep a trace of every ticket that was NOT added, and why (shown under the scan on the Upload page).
+  if (log2.length) { try { await rest('POST', 'scan_skipped', log2.map((x) => ({ ...x, job_id: job.id, workspace: ws })), { Prefer: 'return=minimal' }); } catch (e) { log('skip log failed', e.message); } }
+  const skipped = [dupes.length ? `${dupes.length} already in the book` : '', ghosts.length ? `${ghosts.length} page(s) with no ticket` : ''].filter(Boolean).join(', ');
+  if (skipped) log('job', job.id, 'skipped:', skipped);
+  rows.length = 0; rows.push(...fresh);
 
   const toCheck = rows.filter((r) => r.needs_review).length;
-  await rest('PATCH', `scan_jobs?id=eq.${job.id}`, { status: 'done', receipts_count: rows.length, to_check_count: toCheck, finished_at: new Date().toISOString(), updated_date: new Date().toISOString(), error: payload.engine === 'mistral' ? `fallback engine used: ${payload.fallback_reason || ''}`.slice(0, 300) : null });
+  await rest('PATCH', `scan_jobs?id=eq.${job.id}`, { status: 'done', receipts_count: rows.length, to_check_count: toCheck, finished_at: new Date().toISOString(), updated_date: new Date().toISOString(), error: skipped ? `Skipped: ${skipped}` : payload.engine === 'mistral' ? `fallback engine used: ${payload.fallback_reason || ''}`.slice(0, 300) : null });
   log('job done', job.id, rows.length, 'receipts,', toCheck, 'to check', oldIds.length ? `(replaced ${oldIds.length})` : '');
   const book = job.workspace === 'carnas' ? { name: 'Carnas', base: `${APP}/carnas` } : { name: 'PB Abbey', base: APP };
-  await notify(job.notify_email || NOTIFY_FALLBACK, `${book.name}: ${job.file_name} — ${plural(rows.length, 'receipt')}${toCheck ? `, ${toCheck} to check` : ''}`, [
+  if (SCAN_EMAILS) await notify(job.notify_email || NOTIFY_FALLBACK, `${book.name}: ${job.file_name} — ${plural(rows.length, 'receipt')}${toCheck ? `, ${toCheck} to check` : ''}`, [
     `The scan of <b>${job.file_name}</b> has finished.`,
     `${plural(rows.length, 'receipt')} found${oldIds.length ? ` (replacing ${oldIds.length})` : ''}. ${toCheck ? `${toCheck === 1 ? 'One needs' : `${toCheck} need`} a quick check with the photo of the ticket:` : 'All confirmed by both readers — nothing to check.'}`,
     toCheck ? `${book.base}/Review` : `${book.base}/Dashboard`,
@@ -164,9 +197,15 @@ async function runJob(job) {
 }
 
 async function jobLoop() {
-  // Jobs left "running" by a restart go back to the queue.
-  try { await rest('PATCH', `scan_jobs?status=eq.running&started_at=lt.${new Date(Date.now() - 30 * 60 * 1000).toISOString()}`, { status: 'queued' }); } catch (e) { log('reset failed', e.message); }
+  // One runner only: anything still "running" at start-up was cut by a restart -> back to the queue.
+  try { await rest('PATCH', `scan_jobs?status=eq.running`, { status: 'queued' }); } catch (e) { log('reset failed', e.message); }
+  let lastSweep = Date.now();
   for (;;) {
+    // And every 10 min: a job "running" for more than 30 min is stuck -> back to the queue.
+    if (Date.now() - lastSweep > 10 * 60 * 1000) {
+      lastSweep = Date.now();
+      try { await rest('PATCH', `scan_jobs?status=eq.running&started_at=lt.${new Date(Date.now() - 30 * 60 * 1000).toISOString()}`, { status: 'queued' }); } catch (e) { log('sweep failed', e.message); }
+    }
     let job = null;
     try {
       job = await claimNext();
@@ -186,7 +225,7 @@ async function jobLoop() {
       if (job) {
         await rest('PATCH', `scan_jobs?id=eq.${job.id}`, { status: 'error', error: String(e.message).slice(0, 500), finished_at: new Date().toISOString(), updated_date: new Date().toISOString() }).catch(() => {});
         const base = job.workspace === 'carnas' ? `${APP}/carnas` : APP;
-        await notify(job.notify_email || NOTIFY_FALLBACK, `${job.workspace === 'carnas' ? 'Carnas' : 'PB Abbey'}: scan failed — ${job.file_name}`, [
+        if (SCAN_EMAILS) await notify(job.notify_email || NOTIFY_FALLBACK, `${job.workspace === 'carnas' ? 'Carnas' : 'PB Abbey'}: scan failed — ${job.file_name}`, [
           `The scan of <b>${job.file_name}</b> did not work: ${String(e.message).slice(0, 300)}`,
           `Your file is safe. Open ${base}/Upload and press Try again on it.`]);
       }

@@ -1,6 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import { Upload, FileText, Image, X, Loader2, Camera } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { isWord, isOldWord, wordToPdf } from '@/lib/wordToPdf';
 
 // Phone photos are 3–5 MB; ~2000 px JPEG is plenty to read a till receipt and
 // uploads in a second on mobile data. Also normalises iPhone formats to JPEG.
@@ -26,7 +27,30 @@ export default function UploadZone({ onFilesSelected, isProcessing }) {
   const [selectedFiles, setSelectedFiles] = useState([]);
 
   const acceptedTypes = ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png'];
-  const acceptedExtensions = ['.pdf', '.jpg', '.jpeg', '.png'];
+  const acceptedExtensions = ['.pdf', '.jpg', '.jpeg', '.png', '.docx'];
+  const [converting, setConverting] = useState(false);
+  const [note, setNote] = useState('');
+
+  // Keeps PDF/images as they are, turns Word (.docx) into PDF, refuses old .doc.
+  const addFiles = async (list) => {
+    setNote('');
+    const old = list.filter(isOldWord);
+    const ok = list.filter((file) => !isOldWord(file) && (acceptedTypes.includes(file.type) || acceptedExtensions.some((ext) => file.name.toLowerCase().endsWith(ext))));
+    const out = [];
+    const failed = [];
+    if (ok.some(isWord)) setConverting(true);
+    try {
+      for (const f of ok) {
+        if (!isWord(f)) { out.push(f); continue; }
+        try { out.push(await wordToPdf(f)); } catch { failed.push(f.name); }
+      }
+    } finally { setConverting(false); }
+    if (out.length) setSelectedFiles((prev) => [...prev, ...out]);
+    const msgs = [];
+    if (old.length) msgs.push(`${old.map((f) => f.name).join(', ')}: old Word format (.doc) — open it in Word and "Save as" PDF or .docx, then add it again.`);
+    if (failed.length) msgs.push(`${failed.join(', ')}: could not be converted — save it as PDF from Word and add it again.`);
+    if (msgs.length) setNote(msgs.join(' '));
+  };
 
   const handleDragOver = useCallback((e) => {
     e.preventDefault();
@@ -41,23 +65,13 @@ export default function UploadZone({ onFilesSelected, isProcessing }) {
   const handleDrop = useCallback((e) => {
     e.preventDefault();
     setIsDragOver(false);
-    const files = Array.from(e.dataTransfer.files).filter(file => 
-      acceptedTypes.includes(file.type) || 
-      acceptedExtensions.some(ext => file.name.toLowerCase().endsWith(ext))
-    );
-    if (files.length > 0) {
-      setSelectedFiles(prev => [...prev, ...files]);
-    }
+    addFiles(Array.from(e.dataTransfer.files));
   }, []);
 
   const handleFileSelect = (e) => {
-    const files = Array.from(e.target.files).filter(file => 
-      acceptedTypes.includes(file.type) || 
-      acceptedExtensions.some(ext => file.name.toLowerCase().endsWith(ext))
-    );
-    if (files.length > 0) {
-      setSelectedFiles(prev => [...prev, ...files]);
-    }
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    addFiles(files);
   };
 
   const handlePhotos = async (e) => {
@@ -103,12 +117,14 @@ export default function UploadZone({ onFilesSelected, isProcessing }) {
 
       <div onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}
         className={`relative mt-4 border border-dashed px-5 py-7 text-center transition-colors ${isDragOver ? 'border-neutral-900 bg-white' : 'border-neutral-300 bg-white/60 hover:bg-white'}`}>
-        <input type="file" multiple accept=".pdf,.jpg,.jpeg,.png" onChange={handleFileSelect} disabled={isProcessing}
+        <input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.docx,.doc" onChange={handleFileSelect} disabled={isProcessing || converting}
           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
         <Upload className="w-5 h-5 text-neutral-400 mx-auto mb-2" />
         <p className="text-[13px] text-neutral-800 font-medium">{isDragOver ? 'Drop the files here' : 'Choose files or drop them here'}</p>
-        <p className="text-[12px] text-neutral-400 mt-0.5">PDF, JPG or PNG — a whole statement PDF is fine</p>
+        <p className="text-[12px] text-neutral-400 mt-0.5">PDF, JPG, PNG or Word (.docx) — a whole statement PDF is fine</p>
       </div>
+      {converting && <p className="mt-2 text-[12px] text-neutral-600 flex items-center gap-1.5"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Converting the Word file to PDF…</p>}
+      {note && <p className="mt-2 text-[12px] text-amber-700">{note}</p>}
 
       {selectedFiles.length > 0 && (
         <div className="mt-4 bg-white border rule">

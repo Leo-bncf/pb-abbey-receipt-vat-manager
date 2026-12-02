@@ -37,3 +37,4 @@ base44/.app.jsonc
 !.env.example
 .env.local
 .hallmark/
+scan-agent/cle-scanner.txt

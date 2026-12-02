@@ -1,0 +1,55 @@
+SCANNER FUJITSU  ->  APP CARNAS / PB ABBEY
+==========================================
+
+Une fois installe : on pose les tickets dans le scanner, on ouvre l'app
+(pbabbey.com), page "Upload", et on clique sur "Scan into Carnas".
+Le scanner demarre tout seul et les tickets arrivent dans l'app, sur la page
+ou on a clique (Carnas -> Carnas, PB Abbey -> PB Abbey).
+Ca marche aussi depuis un telephone, tant que cet ordinateur est allume.
+
+A faire UNE SEULE FOIS sur l'ordinateur branche au scanner (environ 20 min) :
+
+1) Brancher le scanner (cable USB + alimentation) et l'allumer.
+
+2) Installer le pilote OFFICIEL du scanner (gratuit) :
+   Aller sur  https://www.pfu.ricoh.com/global/scanners/fi/dl/
+   -> chercher "fi-6130" -> Windows -> telecharger et installer
+   "PaperStream IP (TWAIN)".
+   (Ne pas utiliser la cle USB fournie par le vendeur.)
+
+3) Installer NAPS2 (gratuit, logiciel de scan) : https://www.naps2.com
+   -> Download -> installer avec les options par defaut.
+
+4) Creer 2 reglages dans NAPS2 :
+   Ouvrir NAPS2 -> bouton "Profils" -> "Nouveau" :
+     - Nom : PB Abbey                 (exactement)
+     - Pilote : TWAIN  -> "Choisir l'appareil" -> le Fujitsu fi-6130
+     - Source papier : Chargeur (Feeder)
+     - Resolution : 300 ppp
+     - Couleur : Couleur
+     -> OK
+   Refaire "Nouveau" avec :
+     - Nom : PB Abbey recto-verso     (exactement)
+     - meme chose, mais Source papier : Recto-verso (Duplex)
+   Faire un essai : poser 2 tickets, cliquer "Numeriser" dans NAPS2.
+   Si les 2 tickets sortent a l'ecran, c'est bon. Fermer NAPS2.
+
+5) Double-cliquer sur  Installer.bat  (dans ce dossier).
+   Une fenetre noire s'ouvre et dit "Installe". Appuyer sur une touche.
+   C'est fini : le lien demarre tout seul a chaque allumage de l'ordinateur.
+
+6) Verifier : sur pbabbey.com -> Carnas -> Upload, la ligne du scanner
+   doit dire "ready". Poser des tickets et cliquer "Scan into Carnas".
+
+SENS DES TICKETS : cote imprime VERS LE BAS (contre le bac), haut du ticket
+en premier dans le scanner. Paquets de 20 a 30. Un ticket a l'envers donne une
+page blanche : l'app le signale en orange, il suffit de le retourner.
+
+En cas de souci :
+ - "not connected" : l'ordinateur du scanner est eteint ou sans internet.
+ - "Aucune feuille dans le scanner" : poser les tickets dans le bac du haut.
+ - Le journal est ici :  %LOCALAPPDATA%\PBScan\agent.log
+ - Pour tout retirer : Desinstaller.bat
+
+IMPORTANT : le fichier cle-scanner.txt est la cle de ce scanner.
+Ne pas le partager. Si besoin, Leo peut la desactiver a distance.

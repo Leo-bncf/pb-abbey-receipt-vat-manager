@@ -6,10 +6,11 @@
 import React, { useEffect, useState } from 'react';
 import { ScanLine, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import RemoteScan from './RemoteScan';
 
 const desk = () => (typeof window !== 'undefined' ? window.pbDesktop?.scanner : null);
 
-export default function ScanButton({ onScanned, disabled, label }) {
+export default function ScanButton({ onScanned, disabled, label, folderId, period, createdBy }) {
   const api = desk();
   const [found, setFound] = useState(undefined); // undefined = looking, null = not found
   const [duplex, setDuplex] = useState(false);
@@ -26,9 +27,8 @@ export default function ScanButton({ onScanned, disabled, label }) {
     return () => clearInterval(t);
   }, [api, busy]);
 
-  if (!api) {
-    return <p className="mt-3 text-[12px] text-neutral-400">Scanning straight from the Epson works in the PB Abbey desktop app, on the house wifi.</p>;
-  }
+  // Not in the desktop app: use a remote scanner (scan agent on another PC), if one is set up.
+  if (!api) return <RemoteScan folderId={folderId} period={period} createdBy={createdBy} disabled={disabled} label={label} />;
 
   const go = async (source) => {
     setErr(''); setBusy(true); setStep('Starting the scanner…');

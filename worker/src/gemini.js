@@ -33,7 +33,11 @@ vat_rate = the VAT rate printed (e.g. 20). If NO rate is printed, infer the UK r
 and set vat_inferred=true: eat-in food, hot takeaway food, restaurant/café/pub, alcohol, soft drinks,
 confectionery, fuel, toiletries, household and other non-food goods = 20; cold takeaway food and basic
 groceries, books/newspapers, public transport, postage = 0. Mixed basket with no breakdown: use the
-rate of the main items and say so in notes. Non-UK receipts: vat_rate null.
+rate of the main items and say so in notes.
+Non-UK receipts (e.g. France: "TVA", Germany: "MwSt"): read the VAT amount and rate EXACTLY as printed (France 20 / 10 / 5.5);
+if no VAT is printed, vat_amount null and vat_rate null (do not infer a foreign rate). Never return vat_amount 0 when a
+non-zero VAT/TVA line is printed — look for "TVA", "Total TVA", "dont TVA", "Montant TVA", "VAT".
+vat_explicit = true only when a VAT amount is printed on the paper.
 country = country of the shop (from address/currency).`;
 
 // Carnas (family house in France): invoices from tradesmen/companies and till
@@ -69,7 +73,7 @@ const SCHEMA = {
   properties: { receipts: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
     box_2d: { type: 'ARRAY', items: { type: 'INTEGER' } },
     vendor_name: { type: 'STRING', nullable: true },
-    receipt_date: { type: 'STRING', nullable: true, description: 'YYYY-MM-DD' },
+    receipt_date: { type: 'STRING', nullable: true, description: 'YYYY-MM-DD. The date PRINTED by the till / on the invoice. Ignore dates written by hand on the ticket (customer notes).' },
     total_amount: { type: 'NUMBER', nullable: true },
     total_text: { type: 'STRING', nullable: true },
     currency: { type: 'STRING', nullable: true },
@@ -183,13 +187,26 @@ export async function extractWithGemini({ fileUrl, period, apiKey, usage, region
   const errors = [];
   const perPage = await mapLimit(pages, 10, async (pg, idx) => {
     const call = (model) => readPage(apiKey, model, pg, prompt, usage).catch((e) => { errors.push(`p${idx + 1} ${String(e.message || e).slice(0, 120)}`); return null; });
-    const [primary, verifier] = await Promise.all([call(PRIMARY), call(VERIFIER)]);
+    // UK (PB Abbey, VAT returns): both readers on every page. FR (Carnas, house costs):
+    // the second, dearer reader only re-reads pages the first one isn't sure about.
+    let primary, verifier, verified = true;
+    if (!fr) [primary, verifier] = await Promise.all([call(PRIMARY), call(VERIFIER)]);
+    else {
+      primary = await call(PRIMARY);
+      const doubtful = !primary || !primary.length || primary.some((r) => !r.vendor_name || !(Number(r.total_amount) > 0) || !normDate(r.receipt_date)
+        || r.legible === false || r.is_card_slip_only || (Number(r.confidence) || 0) < 85
+        || (r.vat_amount != null && Number(r.vat_amount) > Number(r.total_amount) * 0.25));
+      if (doubtful) verifier = await call(VERIFIER);
+      else verified = false;
+      if (!primary) primary = verifier;
+    }
     if (!primary) return [];
     const ver = mergeSlips(verifier || []);
     return mergeSlips(primary).map((r) => {
       const best = ver.reduce((b, v) => (iou(r.box_2d, v.box_2d) > (b ? iou(r.box_2d, b.box_2d) : 0) ? v : b), null);
       let verification;
-      if (!verifier) verification = 'verifier unavailable';
+      if (!verified) verification = 'OK'; // confident single read (Carnas)
+      else if (!verifier) verification = 'verifier unavailable';
       else if (!best || iou(r.box_2d, best.box_2d) < 0.3) verification = 'seen by one reader only';
       else if (!sameAmt(best.total_amount, r.total_amount)) verification = 'amount differs';
       else if ((best.receipt_date || null) !== (r.receipt_date || null)) verification = 'date differs';

@@ -4,17 +4,20 @@ import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Upload, Download, Search, Trash2, Eye, ChevronUp, ChevronDown,
-  Folder, FolderPlus, ChevronRight, ArrowLeft, Pencil,
+  Folder, FolderPlus, ChevronRight, ArrowLeft, Pencil, Loader2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { base44 } from '@/api/base44Client';
+import { matchesQuery } from '@/lib/search';
 import { createPageUrl } from '@/utils';
 import AppShell, { StatStrip } from '@/components/AppShell';
 import ReceiptDetailModal from '../components/receipts/ReceiptDetailModal';
 import { format } from 'date-fns';
 import { askText } from '@/components/AskText';
+import { useAuth } from '@/lib/AuthContext';
+import { isNotary } from '@/lib/role';
 
 const SYM = { GBP: '£', EUR: '€', USD: '$' };
 const fmt2 = (n) => (Number(n) || 0).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -38,6 +41,8 @@ const statusChip = {
 
 export default function Dashboard() {
   const flat = currentWorkspace() === 'carnas'; // Carnas: no folders, every receipt in one list by date
+  const { user } = useAuth();
+  const readOnlyDocs = isNotary(user); // notary: can correct lines, cannot add or delete documents
   const [currentFolderId, setCurrentFolderId] = useState(null); // null = root (explorer)
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedReceipt, setSelectedReceipt] = useState(null);
@@ -46,7 +51,14 @@ export default function Dashboard() {
   const [selectedIds, setSelectedIds] = useState([]);
 
   const qc = useQueryClient();
-  const { data: receipts = [], isLoading } = useQuery({ queryKey: ['receipts'], queryFn: () => base44.entities.Receipt.list('-created_date') });
+  // Scans still being read: while there are any, refresh the list by itself so a ticket you
+  // just scanned shows up (and can be searched) without reloading the page.
+  const { data: reading = [] } = useQuery({
+    queryKey: ['scan_jobs_active'],
+    queryFn: () => base44.entities.ScanJob.filter({ status: 'queued' }, '-created_date', 50).then(async (q) => [...q, ...(await base44.entities.ScanJob.filter({ status: 'running' }, '-created_date', 10))]),
+    refetchInterval: 15000, refetchOnWindowFocus: true,
+  });
+  const { data: receipts = [], isLoading } = useQuery({ queryKey: ['receipts'], queryFn: () => base44.entities.Receipt.list('-created_date', 5000), refetchInterval: reading.length ? 15000 : false, refetchOnWindowFocus: true, refetchOnMount: 'always' });
   const { data: folders = [] } = useQuery({ queryKey: ['folders'], queryFn: () => base44.entities.Folder.list('name') });
 
   const del = useMutation({
@@ -92,7 +104,7 @@ export default function Dashboard() {
 
   const rows = useMemo(() => {
     let f = [...inScope];
-    if (searchQuery) { const q = searchQuery.toLowerCase(); f = f.filter((r) => r.vendor_name?.toLowerCase().includes(q) || r.file_name?.toLowerCase().includes(q) || r.country?.toLowerCase().includes(q)); }
+    if (searchQuery) f = f.filter((r) => matchesQuery(r, searchQuery));
     f.sort((a, b) => {
       let av = a[sortField], bv = b[sortField];
       if (sortField.endsWith('_date')) { av = av ? new Date(av).getTime() : 0; bv = bv ? new Date(bv).getTime() : 0; }
@@ -175,14 +187,14 @@ export default function Dashboard() {
 
   const actions = (
     <>
-      {selectedIds.length > 0 && (
+      {!readOnlyDocs && selectedIds.length > 0 && (
         <Button variant="outline" className="gap-2 border-red-200 text-red-600 hover:bg-red-50" onClick={delSelected} disabled={del.isPending}>
           <Trash2 className="w-4 h-4" /> Delete ({selectedIds.length})
         </Button>
       )}
-      {isRoot && !flat && <Button variant="outline" className="gap-2" onClick={newFolder}><FolderPlus className="w-4 h-4" /> New folder</Button>}
+      {!readOnlyDocs && isRoot && !flat && <Button variant="outline" className="gap-2" onClick={newFolder}><FolderPlus className="w-4 h-4" /> New folder</Button>}
       <Link to={createPageUrl('Reports')}><Button variant="outline" className="gap-2"><Download className="w-4 h-4" /> Export</Button></Link>
-      <Link to={createPageUrl('Upload')}><Button className="gap-2 bg-neutral-900 hover:bg-neutral-800 text-white"><Upload className="w-4 h-4" /> Upload</Button></Link>
+      {!readOnlyDocs && <Link to={createPageUrl('Upload')}><Button className="gap-2 bg-neutral-900 hover:bg-neutral-800 text-white"><Upload className="w-4 h-4" /> Upload</Button></Link>}
     </>
   );
 
@@ -219,10 +231,11 @@ export default function Dashboard() {
       {/* Search */}
       <div className="relative mb-5 max-w-md">
         <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
-        <Input placeholder="Search vendor, file, country…" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="pl-9 bg-white" />
+        <Input placeholder="Search store, amount (76,00), date (29/07/2019)…" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="pl-9 bg-white" />
       </div>
 
       {/* ROOT: folder explorer + loose receipts. FOLDER: just the table */}
+      {reading.length > 0 && <p className="mb-3 text-[13px] text-blue-700 bg-white border rule px-4 py-2.5 flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" /> {reading.length} scan{reading.length > 1 ? 's' : ''} still being read — the new receipts will appear here by themselves.</p>}
       {flat && (rows.length ? <Table /> : <p className="text-[13px] text-neutral-400 py-10 text-center bg-white border rule">{searchQuery ? 'Nothing matches.' : 'No receipts yet.'}</p>)}
 
       {!flat && isRoot && !searchQuery && (
